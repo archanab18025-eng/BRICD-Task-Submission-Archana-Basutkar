@@ -1,0 +1,155 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=0.72in,top=0.65in,bottom=0.65in]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,enumitem,caption}
+\usepackage[expansion=false]{microtype}
+\usepackage[dvipsnames]{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\captionsetup{font=small,skip=2pt}
+\setlength{\parskip}{2pt}\setlength{\parindent}{0pt}
+\setlist{nosep,leftmargin=1.4em}
+\renewcommand{\arraystretch}{1.05}
+\newcommand{\jw}{\mathrm{j}}
+\newcommand{\fz}{f_0}
+\newcommand{\wz}{\omega_0}
+\title{\vspace{-1.2em}\textbf{I/Q Lock-in Extraction of Electrode--Tissue Impedance\\ in the Sub-100\,Hz Band of Ear-EEG}\vspace{-0.6em}}
+\author{Archana\\[-2pt]\small Submission Task, October 4, 2026}
+\date{}
+\begin{document}
+\maketitle\vspace{-1.4em}
+\noindent\textbf{Summary.} A known nA-level sinusoidal current is injected at $\fz$ and the resulting voltage is recovered by quadrature (I/Q) lock-in detection while the EEG is recorded. I derive the signal model, the I/Q equations, and the SNR gain, quantify the drawbacks, and propose three software-only mitigations (mains-coherent frequency plan, adaptive Kalman I/Q tracker with a noise-floor monitor, coherent probe cancellation). All numbers come from the Python simulation described in \S\ref{sec:sim} (fixed seed, $f_s{=}1$\,kHz).
+
+%=====================================================
+\section{Signal model}
+\textbf{ETI equivalent circuit.} For a dry ear electrode I use the standard series--parallel model
+\begin{equation}
+Z(f)=R_s+\frac{R_p}{1+\jw 2\pi f R_pC_p},\qquad R_s{=}10\,\text{k}\Omega,\;R_p{=}200\,\text{k}\Omega,\;C_p{=}20\,\text{nF},
+\end{equation}
+($R_s$: gel-free contact/tissue spreading resistance; $R_p\|C_p$: stratum-corneum/interface). I choose $\fz=75$\,Hz (sub-100\,Hz; chosen as a multiple of 25\,Hz for mains reasons, \S\ref{sec:beyond}), giving $Z(\fz)=53.9-\jw82.8$\,k$\Omega$, $|Z|=98.8$\,k$\Omega$, and $\angle Z=-56.9^\circ$. A probe current $i_p(t)=I_0\cos(\wz t)$ with $I_0=2$\,nA (far below the $\sim\!10\,\mu$A a.c.\ patient-auxiliary-current limits of IEC~60601-1 \cite{iec}) yields the probe voltage amplitude $V_0=I_0|Z|=197.6\,\mu$V.
+
+\textbf{Measured signal.} With a slowly varying impedance $Z(t)=Z_0[1+m(t)]$ (motion, pressure, sweat):
+\begin{equation}
+x(t)=\underbrace{\mathrm{Re}\{A(t)e^{\jw\wz t}\}}_{\text{probe response}}+\underbrace{e(t)}_{\text{EEG}}+\underbrace{w(t)}_{\text{noise}}+\underbrace{p(t)}_{\text{mains}}+\underbrace{u(t)}_{\text{EMG/drift}},\qquad A(t)=I_0Z(t)=V_0e^{\jw\varphi(t)}.
+\label{eq:x}
+\end{equation}
+\textbf{Assumptions.} (A1) The electrode is linear at nA currents, and $Z(t)$ is \emph{narrow-band}: the spectrum of $m(t)$ is confined to $|f|\le B_Z\ll\fz$ (a few Hz), so $A(t)$ is a complex envelope. (A2) $I_0$ is constant and the demodulator reference is phase-locked to the current source (same clock). (A3) Amplifier input impedance $|Z_{in}|\gg|Z|$ (at 75\,Hz, 20\,pF gives $|Z_{in}|\approx100$\,M$\Omega$, a $\sim$0.1\% bias). (A4) $e,w,u$ are zero-mean, Gaussian, independent of the probe, with a locally smooth one-sided PSD $G_n(f)$ around $\fz$. EEG: $S_e(f)\propto f^{-1.5}$ (0.5--100\,Hz, 15\,$\mu$V rms, small 10\,Hz alpha bump), $G_n(\fz)=S_e(\fz)+G_{amp}=0.101+0.010=0.111\,\mu$V$^2$/Hz (amplifier $0.1\,\mu$V/$\sqrt{\text{Hz}}$; Johnson noise of $\mathrm{Re}Z$ is only $\approx$30\,nV/$\sqrt{\text{Hz}}$). (A5) Mains $p(t)=\sum_k A_k\cos(2\pi k\,50\,t+\theta_k)$ (100\,$\mu$V at 50\,Hz, 30\,$\mu$V at 150\,Hz in simulation) is a line spectrum.
+
+%=====================================================
+\section{I/Q demodulation}
+Write the probe term as $V_0\cos(\wz t+\varphi)$ with $\varphi=\angle Z$ (current phase as reference). Multiplying by the quadrature references and using $\cos a\cos b=\tfrac12[\cos(a-b)+\cos(a+b)]$, $\sin a\cos b=\tfrac12[\sin(a+b)+\sin(a-b)]$:
+\begin{align}
+x(t)\cos\wz t&=\tfrac{V_0}{2}\cos\varphi+\tfrac{V_0}{2}\cos(2\wz t+\varphi)+[e{+}w{+}p{+}u]\cos\wz t,\\
+x(t)\sin\wz t&=-\tfrac{V_0}{2}\sin\varphi+\tfrac{V_0}{2}\sin(2\wz t+\varphi)+[e{+}w{+}p{+}u]\sin\wz t.
+\end{align}
+A low-pass filter $h(t)$ (cut-off $B<\fz$, $|H(2\fz)|\approx0$) removes the $2\fz$ terms:
+\begin{equation}
+I(t)=\tfrac{V_0}{2}\cos\varphi+n_I(t),\qquad Q(t)=-\tfrac{V_0}{2}\sin\varphi+n_Q(t).
+\end{equation}
+Hence, in the absence of noise,
+\begin{equation}
+\boxed{|Z(\fz)|=\frac{2\sqrt{I^2+Q^2}}{I_0},\qquad \angle Z(\fz)=-\operatorname{atan2}(Q,I)\;(+\theta_{\rm ref}),\qquad Z=\frac{2(I-\jw Q)}{I_0}}
+\end{equation}
+Equivalently, one complex mixer: $y(t)=2x(t)e^{-\jw\wz t}=A(t)+A^*(t)e^{-\jw2\wz t}+2(e{+}w{+}p{+}u)e^{-\jw\wz t}$; low-pass filtering gives $\hat A=2(I-\jw Q)=I_0\hat Z$. The $\angle Z$ is referenced to the current source, so a one-time calibration with a known resistor removes the fixed hardware phase $\theta_{\rm ref}$. Since $\angle Z$ is the phase of the \emph{ratio} of voltage to injected current, it is independent of the (unknown) absolute phase of $x(t)$.
+
+%=====================================================
+\section{Why ETI can be extracted although the EEG occupies the same band}\label{sec:suit}
+\textbf{Intuition.} The probe is a \emph{line} (zero-bandwidth) at $\fz$, so all its power $V_0^2/2$ lands in one spectral point and is shifted to DC by the mixer. The EEG is a \emph{random process} with finite PSD: after mixing and low-pass filtering only the EEG power inside $\fz\pm B$ survives. Narrowing $B$ (longer $T$) shrinks noise power $\propto B$ but leaves the DC probe term untouched. The lock-in is a matched filter for a known sinusoid.
+
+\textbf{Noise at the output.} For a noise with one-sided PSD $G_n(\fz)$, the mixed complex noise $2ne^{-\jw\wz t}$ has two-sided PSD $2G_n(\fz)$ near DC. For an integrate-and-dump (boxcar) low-pass of length $T$, $H(f)=\mathrm{sinc}(fT)$ with $\mathrm{sinc}(x)=\sin(\pi x)/(\pi x)$, $\int|H|^2df=1/T$, i.e.\ equivalent noise bandwidth $B_{eq}=1/(2T)$ ($TB_{eq}=\tfrac12$). Thus
+\begin{equation}
+\mathrm{var}(\hat A)=\frac{2G_n(\fz)}{T}\;\Rightarrow\;\sigma_I=\sigma_Q\text{ (per component of }\hat A)=\sqrt{G_n/T},\quad
+\frac{\sigma_{|Z|}}{|Z|}\approx\sigma_{\angle Z}\approx\frac{\sqrt{G_n/T}}{V_0}.
+\end{equation}
+\textbf{SNR and gain.} $\mathrm{SNR}_{out}=\dfrac{|A|^2}{2\sigma_I^2}=\dfrac{V_0^2T}{2G_n(\fz)}=\dfrac{V_0^2}{4G_nB_{eq}}$, which equals the SNR in a band-pass of width $2B_{eq}$ around $\fz$ (consistency check). Relative to the wide-band SNR at the input, $\mathrm{SNR}_{in}=V_0^2/(2\sigma_x^2)$ with $\sigma_x^2=230\,\mu\text{V}^2$ (EEG+noise), the gain is
+\begin{equation}
+G_{\rm LIA}=\frac{\mathrm{SNR}_{out}}{\mathrm{SNR}_{in}}=\frac{\sigma_x^2\,T}{G_n(\fz)}.
+\end{equation}
+For $T{=}1$\,s: $\mathrm{SNR}_{in}=19.3$\,dB, $\mathrm{SNR}_{out}=52.5$\,dB, $G_{\rm LIA}=33.2$\,dB (white-noise estimate $B_x T{=}100\to20$\,dB, plus 13\,dB because the $1/f$ EEG PSD at 75\,Hz is $\sim$21$\times$ below its band average, 2.3 vs.\ 0.111\,$\mu$V$^2$/Hz including amplifier noise). \textbf{Bandwidth/time:} $B$ must satisfy $B\ge B_Z$ (to follow $Z(t)$) and $2\pi B\ll\wz$; the 2$\fz$ term needs $H(2\fz)\approx0$, and $T$ is best chosen so that $H$ has nulls at interferers (\S\ref{sec:beyond}).
+
+\begin{figure}[t]\centering
+\includegraphics[width=\linewidth]{fig1.png}
+\caption{(a) Welch PSD of the simulated $x(t)$: probe line at 75\,Hz stands $\sim$50\,dB above the EEG floor in a 1\,Hz bin; mains lines at 50/150\,Hz. (b) Relative error of $\hat Z$ versus integration time: simulation (1200\,s) matches the $1/\sqrt T$ law.}
+\label{fig:f1}\end{figure}
+
+\begin{table}[t]\centering\small
+\caption{Lock-in output precision ($V_0{=}197.6\,\mu$V, $G_n{=}0.111\,\mu$V$^2$/Hz, EEG$+$amp noise only). Phase in mrad. At $T{=}0.04$\,s the PSD is not flat over $\pm12.5$\,Hz, so the local-white formula underestimates (0.98\% with the true PSD).}\label{tab:t1}
+\begin{tabular}{rrrrrrr}\toprule
+$T$ (s)&$B_{eq}$ (Hz)&SNR$_{out}$ (dB)&$\sigma_{|Z|}/|Z|$ theory (\%)&sim.\ (\%)&$\sigma_{\angle Z}$ theory&sim.\\\midrule
+0.04&12.5&38.5&0.84&1.09&8.4&8.6\\
+0.2&2.5&45.5&0.38&0.43&3.8&3.8\\
+0.4&1.25&48.5&0.27&0.29&2.7&2.7\\
+1&0.5&52.5&0.17&0.18&1.7&1.7\\
+2&0.25&55.5&0.12&0.12&1.2&1.2\\
+4&0.125&58.5&0.084&0.087&0.84&0.88\\\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================
+\section{Drawbacks (with numbers)}\label{sec:draw}
+\begin{enumerate}
+\item \textbf{Noise--speed trade-off.} $\sigma\propto T^{-1/2}$ but the time resolution is $T$ (Table~\ref{tab:t1}). For $m(t)=m_0\cos(2\pi f_mt)$ the boxcar passes it with gain $|\mathrm{sinc}(f_mT)|$: a 1.2\,Hz gait modulation through $T{=}2$\,s is attenuated to $|\mathrm{sinc}(2.4)|=0.126$ (87\% amplitude loss), whereas $T{=}0.2$\,s (0.38\% noise) keeps it. A step in $Z$ needs $\sim T$ to settle.
+\item \textbf{Leakage of out-of-band interferers.} A tone at $f_i$ appears at $|f_i-\fz|$ and leaks as $\frac{A_i}{V_0}|H(f_i-\fz)|$ ripple in $|Z|$. Mains at 50\,Hz ($\Delta f{=}25$\,Hz), $A_m{=}100\,\mu$V, $T{=}0.5$\,s: $\frac{100}{197.6}|\mathrm{sinc}(12.5)|=1.29\%$ (+0.13\% from the 150\,Hz line) $\Rightarrow$ 1.42\% predicted, 1.41\% simulated. This is 8$\times$ the noise error at the same $T$. Broadband EMG (jaw/neck, +15\,dB in simulation) raises $G_n$ and hence $\sigma\propto\sqrt{G_n}$ by 5.6$\times$ instantly.
+\item \textbf{Single complex number per sample.} $\hat Z(\fz)$ gives two reals; $(R_s,R_p,C_p)$ are three unknowns, so they cannot be separated without a second tone (two frequencies give four reals). A change in $Z(\fz)$ is ambiguous (contact area vs.\ moisture).
+\item \textbf{Phase/frequency reference errors.} A reference offset $\theta$ rotates $(I,Q)$: $\angle Z$ is biased by $\theta$ (a 1$^\circ$ error is 17\,mrad $\gg$ the 1.7\,mrad noise at $T{=}1$\,s), $|Z|$ is not. A frequency mismatch $\delta f$ makes $\hat A$ rotate at $\delta f$, so $T\delta f\ll1$ is needed; avoided by deriving both from one clock.
+\item \textbf{Probe pollutes the EEG.} The probe is a $197.6\,\mu$V tone (139.7\,$\mu$V rms) in the EEG channel, 19.4\,dB above the whole 15\,$\mu$V EEG and $\approx$53\,dB above the EEG in a 1\,Hz bin. Un-removed it gives a 140\,$\mu$V band error (Table~\ref{tab:t3}); it also burdens ADC dynamic range, and reducing $I_0$ lowers $V_0$ and so degrades $\mathrm{SNR}_{out}\propto I_0^2$.
+\end{enumerate}
+
+%=====================================================
+\section{Going beyond: mitigating the drawbacks}\label{sec:beyond}
+\subsection*{P1. Mains-coherent frequency plan (addresses drawback 2; zero hardware)}
+Choose $\fz$ and the first-stage boxcar $T_1$ so that every mains harmonic $50k$ and the $2\fz$ image fall on sinc nulls: with $\fz=75$\,Hz all offsets $|50k-75|$ and $2\fz=150$ are multiples of 25\,Hz, and $T_1=40$\,ms (or any multiple) has nulls at all multiples of 25\,Hz, so $H=0$ exactly (leakage $4\times10^{-11}$\,\% at $T{=}0.52$\,s and $T{=}1$\,s vs.\ 1.41\% at $T{=}0.5$\,s, simulation). For 60\,Hz mains use $\fz=90$\,Hz, $T_1=1/30$\,s. If mains drifts by 0.2\,Hz, residual ripple is $\frac{100}{197.6}|\mathrm{sinc}(24.8)|=0.38\%$ at $T{=}1$\,s, still 3.7$\times$ lower than the unplanned case. \emph{Cost:} the probe frequency is constrained, and $T$ is quantised to multiples of 40\,ms.
+
+\subsection*{P2. Adaptive Kalman I/Q tracker with a noise-floor monitor (drawback 1, EMG part of 2)}
+A fixed $T$ cannot be both quiet and fast. Treat the complex envelope as a random walk observed in noise, at the 25\,Hz block rate ($T_1{=}40$\,ms):
+\begin{equation}
+a_{k+1}=a_k+w_k,\;w_k\sim\mathcal{CN}(0,q);\qquad y_k=a_k+v_k,\;v_k\sim\mathcal{CN}(0,R_k);\qquad K_k=\frac{P_k^-}{P_k^-+R_k},\;\hat a_k=\hat a_{k-1}+K_k(y_k-\hat a_{k-1}).
+\end{equation}
+For $q\ll R$, $K\approx\sqrt{q/R}$ and the equivalent boxcar bandwidth is $B_{eq}\approx Kf_{blk}/4$, so the filter \emph{automatically} slows down when noise rises. $R_k=2G_n/T_1$ is measured live by two extra mixers at 62.5 and 87.5\,Hz (no probe there; 80\,ms boxcars null the mains lines and the 75\,Hz probe): $R_k=2\,\overline{|y_{ref}|^2}$ (exponentially smoothed, $\sim$0.5\,s). A step is detected when the normalised innovation $|y_k-\hat a_{k-1}|^2/S_k>9$ twice in a row, which inflates $P_k$ (re-acquisition). $q=0.004R_{nom}$ ($K_{ss}\approx0.06$, $\approx$0.38\,Hz).
+
+\emph{Scenario (120\,s):} 25\% impedance jump at 40\,s decaying with $\tau{=}3$\,s; 15\,dB EMG burst 60--66\,s; 5\% gait modulation at 1.2\,Hz, 85--100\,s; mains 100\,$\mu$V.
+\begin{table}[h]\centering\small
+\caption{Complex-envelope tracking error $\mathrm{rms}|\hat A-A|/|A_0|$ (\%) after the first-stage nulling of P1.}\label{tab:t2}
+\begin{tabular}{lrrr}\toprule
+Segment&Fixed $T{=}2$\,s&Fixed $T{=}0.2$\,s&Adaptive Kalman\\\midrule
+Stationary (5--38\,s)&\textbf{0.19}&0.59&0.22\\
+Motion step (40--48\,s)&6.30&\textbf{2.05}&2.35\\
+\quad excl.\ first 0.2\,s&5.24&\textbf{0.65}&1.70\\
+EMG burst (60--66\,s)&\textbf{0.75}&2.85&0.96\\
+Gait 1.2\,Hz (88--100\,s)&3.35&\textbf{2.08}&2.53\\
+Whole record&2.08&1.25&\textbf{1.18}\\\bottomrule
+\end{tabular}
+\end{table}
+No fixed $T$ is within 3$\times$ of the best in every regime ($T{=}2$\,s is 3$\times$ worse in motion; $T{=}0.2$\,s is 3--4$\times$ worse when stationary or during EMG), whereas the Kalman tracker is within $\le1.3\times$ of the best everywhere except the slow decay after the jump (2.6$\times$, because it re-converges conservatively). It has the lowest overall error. \emph{Limitations:} the monitor assumes the noise at 62.5/87.5\,Hz represents that at 75\,Hz (true for EMG/broadband, false for narrow-band interference); $q$ needs tuning (I tuned it on this scenario, so the gain is optimistic); and the first 40\,ms after any jump is lost.
+
+\subsection*{P3. Coherent probe cancellation (drawback 5)}
+Rather than a notch, subtract the reconstructed probe from the EEG channel: $x_{clean}(t)=x(t)-\mathrm{Re}\{\hat A(t)e^{\jw\wz t}\}$. This is a notch of width $\approx2B_{eq}$ set by the \emph{estimator} bandwidth, so a $T{=}2$\,s estimator removes only $\sim$0.5\,Hz of EEG, versus 2.5\,Hz for a $Q{=}30$ IIR notch, and the residual probe is the estimation error ($\sim$0.3\,$\mu$V, i.e.\ $\approx$56\,dB suppression of the 140\,$\mu$V rms tone). Table~\ref{tab:t3} gives the error with respect to the true EEG in 70--80\,Hz (the true EEG there is $\approx$1.0\,$\mu$V rms).
+\begin{table}[h]\centering\small
+\caption{Error ($\mu$V rms, 70--80\,Hz) of the cleaned EEG vs.\ the ground-truth EEG.}\label{tab:t3}
+\begin{tabular}{lrr}\toprule
+Method&Stationary (10--35\,s)&During motion (41--46\,s)\\\midrule
+Raw (no removal)&139.7&152.0\\
+Notch $Q{=}30$ (2.5\,Hz)&0.64&\textbf{0.88}\\
+Notch $Q{=}150$ (0.5\,Hz)&0.31&2.42\\
+Cancel, fixed $T{=}2$\,s&\textbf{0.25}&4.60\\
+Cancel, Kalman&0.32&2.26\\
+Hybrid (Kalman cancel; $Q{=}30$ notch for 3\,s after a motion flag)&0.32&1.21\\\bottomrule
+\end{tabular}
+\end{table}
+When stationary, cancelling preserves $\sim$2$\times$ more EEG (0.25--0.32 vs.\ 0.64\,$\mu$V error). During motion, $A(t)$ changes faster than the estimator can follow, so the wide notch is actually better (0.88 vs.\ 2.26) and my hybrid (1.21) does not beat it; the hybrid is only advantageous overall if motion periods are a minority. \emph{Cost:} extra processing, switching transients, and the estimator's causal delay.
+
+\begin{figure}[t]\centering
+\includegraphics[width=0.96\linewidth]{fig2.png}
+\caption{(a) $|Z|$ tracking: fixed $T{=}2$\,s lags the jump and loses the gait modulation, fixed $T{=}0.2$\,s is noisy (stationary and EMG), the adaptive Kalman tracker follows both. (b) EEG-channel PSD around $\fz$: raw (probe), $Q{=}30$ notch (hole at 75\,Hz), coherent cancellation (follows the true EEG).}\label{fig:f2}\end{figure}
+
+\subsection*{Overall trade-offs}
+All three are software-only: two extra mixers and a scalar complex Kalman update every 40\,ms (a few dozen operations), no extra analogue hardware, power or electrode. Added costs: latency of one block (40\,ms) plus estimator lag; tuning of $q$ and the detector; dependence on a good phase-locked reference; and the unchanged requirement of an ADC with $\gtrsim$16 effective bits since the 198\,$\mu$V probe still shares the front-end with 15\,$\mu$V EEG. The probe still deletes a narrow slice of EEG ($\sim$0.5--2.5\,Hz at 75\,Hz) and the single-tone ambiguity (drawback 3) is unresolved; a second tone (e.g.\ 25 and 75\,Hz, both mains-coherent) would fix it at the price of a second null-planning constraint and a lower $\mathrm{SNR}_{out}$ per tone.
+
+\section{Simulation details}\label{sec:sim}
+\small Python/NumPy, $f_s=1$\,kHz. EEG: Gaussian noise shaped by $S_e(f)$ (FFT filtering), 15\,$\mu$V rms in 0.5--100\,Hz; amplifier noise 0.1\,$\mu$V/$\sqrt{\text{Hz}}$; $I_0=2$\,nA; $Z$ as in (1). Table~\ref{tab:t1}: 1200\,s EEG+noise, non-overlapping boxcars. Tables~\ref{tab:t2}--\ref{tab:t3}: 120\,s with mains (100\,$\mu$V at 50\,Hz, 30\,$\mu$V at 150\,Hz); Table~\ref{tab:t3} omits mains/EMG to isolate probe leakage. The EMG burst is white noise raising $G_n$ by 15\,dB. These are synthetic signals, so absolute values depend on my assumed electrode parameters.
+
+\begin{thebibliography}{9}\footnotesize\setlength{\itemsep}{0pt}
+\bibitem{hh} P.~Horowitz and W.~Hill, \emph{The Art of Electronics}, 3rd ed., Cambridge Univ.\ Press, 2015 (lock-in detection).
+\bibitem{kal} R.~E.~Kalman, ``A new approach to linear filtering and prediction problems,'' \emph{J.\ Basic Eng.}, 82(1):35--45, 1960.
+\bibitem{kap} S.~L.~Kappel \emph{et al.}, ``Dry-contact electrode ear-EEG,'' \emph{IEEE Trans.\ Biomed.\ Eng.}, 66(1):150--158, 2019.
+\bibitem{iec} IEC 60601-1, \emph{Medical electrical equipment -- General requirements for basic safety and essential performance}.
+\end{thebibliography}
+\end{document}
